@@ -1,28 +1,32 @@
 //+------------------------------------------------------------------+
-//| Dual Direction Candle EA                                         |
-//| Opens BUY + SELL at each eligible new candle.                   |
-//| One losing leg is cut at -X% of cycle-start balance.             |
-//| Remaining leg is held until it reaches +Y% of cycle-start balance.|
-//| Account must be MT5 HEDGING mode.                                |
+//|              DUAL DIRECTION CANDLE EA MT5                       |
+//|              BUY + SELL Candle Strategy                          |
 //+------------------------------------------------------------------+
 #property strict
-#property version   "1.00"
-#property description "Dual-direction candle EA with percentage-based cycle management."
+#property version "1.10"
+#property description "Dual Direction Candle EA - Nominal SL/TP"
 
 #include <Trade/Trade.mqh>
 
 CTrade trade;
 
-input double LotSize            = 0.01;
-input double CutLossNominal     = 3.0;
-input double TakeProfitNominal  = 6.0;
-input ulong  MagicNumber        = 20261211;
-input int    SlippagePoints     = 20;
+//================ INPUT SETTINGS ==================================
 
-string   gvBalanceKey;
+input double LotSize           = 0.01;
+input double CutLossNominal    = 3.0;
+input double TakeProfitNominal = 6.0;
+input ulong  MagicNumber       = 20261211;
+input int    SlippagePoints    = 20;
+
+//================ GLOBAL VARIABLES ================================
+
+string gvBalanceKey;
 datetime lastBarTime = 0;
 
 //+------------------------------------------------------------------+
+//| INITIALIZATION                                                   |
+//+------------------------------------------------------------------+
+
 int OnInit()
 {
    ENUM_ACCOUNT_MARGIN_MODE mode =
@@ -30,123 +34,155 @@ int OnInit()
 
    if(mode != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
    {
-      Print("ERROR: EA requires an MT5 HEDGING account. Netting accounts cannot hold BUY and SELL separately.");
+      Print("ERROR: EA membutuhkan akun HEDGING.");
       return INIT_FAILED;
    }
 
-   if(InpLots <= 0.0 || InpCutLossPercent <= 0.0 || InpTakeProfitPercent <= 0.0)
+   if(LotSize <= 0 ||
+      CutLossNominal <= 0 ||
+      TakeProfitNominal <= 0)
    {
-      Print("ERROR: Lot, cut-loss percent, and take-profit percent must be greater than zero.");
+      Print("ERROR: Parameter tidak valid.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
-   trade.SetExpertMagicNumber(InpMagicNumber);
-   trade.SetDeviationInPoints(InpDeviationPoints);
+   trade.SetExpertMagicNumber(MagicNumber);
+   trade.SetDeviationInPoints(SlippagePoints);
    trade.SetTypeFillingBySymbol(_Symbol);
 
-   gvBalanceKey = StringFormat("DDC_%I64u_%s_BAL", InpMagicNumber, _Symbol);
+   gvBalanceKey = StringFormat(
+      "DDC_%I64u_%s_BAL",
+      MagicNumber,
+      _Symbol
+   );
 
-   // If EA is attached while its positions are already open, preserve/rebuild cycle reference.
-   if(CountMyPositions() > 0 && !GlobalVariableCheck(gvBalanceKey))
+   if(CountMyPositions() > 0 &&
+      !GlobalVariableCheck(gvBalanceKey))
    {
-      double balance = AccountInfoDouble(ACCOUNT_BALANCE);
-      GlobalVariableSet(gvBalanceKey, balance);
-      Print("Cycle balance reference initialized from current account balance: ", balance);
+      GlobalVariableSet(
+         gvBalanceKey,
+         AccountInfoDouble(ACCOUNT_BALANCE)
+      );
    }
 
    lastBarTime = iTime(_Symbol, _Period, 0);
-   Print("Dual Direction Candle EA initialized on ", _Symbol, " / ", EnumToString(_Period));
+
+   Print("DUAL DIRECTION EA STARTED");
+   Print("Symbol: ", _Symbol);
+   Print("Lot: ", LotSize);
+   Print("Cut Loss: ", CutLossNominal);
+   Print("Take Profit: ", TakeProfitNominal);
+
    return INIT_SUCCEEDED;
 }
 
 //+------------------------------------------------------------------+
+//| TICK EVENT                                                       |
+//+------------------------------------------------------------------+
+
 void OnTick()
 {
    ManageOpenCycle();
 
-   // Do not start another pair while any position from this EA is open.
    if(CountMyPositions() > 0)
       return;
 
-   // A new cycle may start only once per newly opened candle.
    datetime currentBar = iTime(_Symbol, _Period, 0);
+
    if(currentBar == 0 || currentBar == lastBarTime)
       return;
 
    lastBarTime = currentBar;
+
    OpenNewPair();
 }
 
 //+------------------------------------------------------------------+
+//| COUNT POSITIONS                                                  |
+//+------------------------------------------------------------------+
+
 int CountMyPositions()
 {
    int count = 0;
 
-   for(int i = PositionsTotal() - 1; i >= 0; --i)
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong ticket = PositionGetTicket(i);
+
       if(ticket == 0)
          continue;
 
       if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
-         (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagicNumber)
+         (ulong)PositionGetInteger(POSITION_MAGIC) == MagicNumber)
       {
          count++;
       }
    }
+
    return count;
 }
 
 //+------------------------------------------------------------------+
-double GetCycleStartBalance()
-{
-   if(GlobalVariableCheck(gvBalanceKey))
-      return GlobalVariableGet(gvBalanceKey);
-
-   return AccountInfoDouble(ACCOUNT_BALANCE);
-}
-
+//| OPEN BUY + SELL                                                  |
 //+------------------------------------------------------------------+
+
 void OpenNewPair()
 {
    if(CountMyPositions() > 0)
       return;
 
-   double startBalance = AccountInfoDouble(ACCOUNT_BALANCE);
-   if(startBalance <= 0.0)
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+
+   if(balance <= 0)
       return;
 
-   // Save the same balance reference for both legs and future restarts.
-   GlobalVariableSet(gvBalanceKey, startBalance);
+   GlobalVariableSet(gvBalanceKey, balance);
 
-   bool buyOK = trade.Buy(InpLots, _Symbol, 0.0, 0.0, 0.0, "DDC BUY");
+   bool buyOK = trade.Buy(
+      LotSize,
+      _Symbol,
+      0,
+      0,
+      0,
+      "DDC BUY"
+   );
+
    if(!buyOK)
    {
-      Print("BUY failed. Retcode=", trade.ResultRetcode(),
-            " / ", trade.ResultRetcodeDescription());
+      Print("BUY FAILED: ", trade.ResultRetcodeDescription());
+
       GlobalVariableDel(gvBalanceKey);
       return;
    }
 
-   bool sellOK = trade.Sell(InpLots, _Symbol, 0.0, 0.0, 0.0, "DDC SELL");
+   bool sellOK = trade.Sell(
+      LotSize,
+      _Symbol,
+      0,
+      0,
+      0,
+      "DDC SELL"
+   );
+
    if(!sellOK)
    {
-      Print("SELL failed. Retcode=", trade.ResultRetcode(),
-            " / ", trade.ResultRetcodeDescription(),
-            ". Rolling back BUY to avoid an incomplete pair.");
+      Print("SELL FAILED: ", trade.ResultRetcodeDescription());
 
-      // Close only this EA's BUY position(s) if the second leg failed.
       ClosePositionsByType(POSITION_TYPE_BUY);
+
       if(CountMyPositions() == 0)
          GlobalVariableDel(gvBalanceKey);
+
       return;
    }
 
-   Print("New cycle opened. BUY + SELL. Cycle-start balance=", startBalance,
-         ", cut loss=", InpCutLossPercent, "%, target=", InpTakeProfitPercent, "%");
+   Print("NEW CYCLE: BUY + SELL OPENED");
 }
 
 //+------------------------------------------------------------------+
+//| MANAGE OPEN POSITIONS                                            |
+//+------------------------------------------------------------------+
+
 void ManageOpenCycle()
 {
    int count = CountMyPositions();
@@ -155,32 +191,30 @@ void ManageOpenCycle()
    {
       if(GlobalVariableCheck(gvBalanceKey))
          GlobalVariableDel(gvBalanceKey);
+
       return;
    }
-
-   double startBalance = GetCycleStartBalance();
-   if(startBalance <= 0.0)
-      return;
 
    double cutMoney = CutLossNominal;
    double targetMoney = TakeProfitNominal;
 
-   // If both legs are still open, cut any leg that reaches the loss threshold.
-   // Once only one leg remains, it is held until the profit target is reached.
+   // CUT LOSS
    if(count >= 2)
    {
-      for(int i = PositionsTotal() - 1; i >= 0; --i)
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
       {
          ulong ticket = PositionGetTicket(i);
+
          if(ticket == 0)
             continue;
 
          if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-            (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber)
+            (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
             continue;
 
-         double floating = PositionGetDouble(POSITION_PROFIT)
-                         + PositionGetDouble(POSITION_SWAP);
+         double floating =
+            PositionGetDouble(POSITION_PROFIT) +
+            PositionGetDouble(POSITION_SWAP);
 
          if(floating <= -cutMoney)
          {
@@ -189,77 +223,95 @@ void ManageOpenCycle()
 
             if(trade.PositionClose(ticket))
             {
-               Print("Cut-loss executed: ",
-                     (type == POSITION_TYPE_BUY ? "BUY" : "SELL"),
-                     " ticket=", ticket, ", floating=", floating,
-                     ", threshold=-", cutMoney);
+               Print(
+                  "CUT LOSS: ",
+                  type == POSITION_TYPE_BUY ? "BUY" : "SELL",
+                  " | Floating: ",
+                  floating
+               );
+
+               // Close only one losing leg per management pass.
+               break;
             }
             else
             {
-               Print("Cut-loss close failed. Ticket=", ticket,
-                     ", retcode=", trade.ResultRetcode(),
-                     " / ", trade.ResultRetcodeDescription());
+               Print(
+                  "CUT LOSS FAILED: ",
+                  trade.ResultRetcodeDescription()
+               );
             }
          }
       }
    }
 
-   // Recount after possible cut-loss closures.
+   // RECOUNT
    count = CountMyPositions();
 
-   // If one position remains, close it only when it reaches the target.
+   // TAKE PROFIT
    if(count == 1)
    {
-      for(int i = PositionsTotal() - 1; i >= 0; --i)
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
       {
          ulong ticket = PositionGetTicket(i);
+
          if(ticket == 0)
             continue;
 
          if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-            (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber)
+            (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
             continue;
 
-         double floating = PositionGetDouble(POSITION_PROFIT)
-                         + PositionGetDouble(POSITION_SWAP);
+         double floating =
+            PositionGetDouble(POSITION_PROFIT) +
+            PositionGetDouble(POSITION_SWAP);
 
          if(floating >= targetMoney)
          {
             if(trade.PositionClose(ticket))
             {
-               Print("Take-profit executed. Ticket=", ticket,
-                     ", floating=", floating, ", target=", targetMoney);
+               Print(
+                  "TAKE PROFIT: ",
+                  floating
+               );
             }
             else
             {
-               Print("Take-profit close failed. Ticket=", ticket,
-                     ", retcode=", trade.ResultRetcode(),
-                     " / ", trade.ResultRetcodeDescription());
+               Print(
+                  "TAKE PROFIT FAILED: ",
+                  trade.ResultRetcodeDescription()
+               );
             }
          }
+
          break;
       }
    }
 
-   // Clear the cycle reference only after every position in this cycle is closed.
-   if(CountMyPositions() == 0 && GlobalVariableCheck(gvBalanceKey))
+   // CYCLE FINISHED
+   if(CountMyPositions() == 0)
    {
-      GlobalVariableDel(gvBalanceKey);
-      Print("Cycle finished. EA will wait for the next candle before opening a new pair.");
+      if(GlobalVariableCheck(gvBalanceKey))
+         GlobalVariableDel(gvBalanceKey);
+
+      Print("CYCLE FINISHED - WAITING NEXT CANDLE");
    }
 }
 
 //+------------------------------------------------------------------+
+//| CLOSE POSITION BY TYPE                                           |
+//+------------------------------------------------------------------+
+
 void ClosePositionsByType(ENUM_POSITION_TYPE wantedType)
 {
-   for(int i = PositionsTotal() - 1; i >= 0; --i)
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong ticket = PositionGetTicket(i);
+
       if(ticket == 0)
          continue;
 
       if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber)
+         (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
          continue;
 
       ENUM_POSITION_TYPE type =
@@ -268,10 +320,16 @@ void ClosePositionsByType(ENUM_POSITION_TYPE wantedType)
       if(type == wantedType)
       {
          if(!trade.PositionClose(ticket))
-            Print("Rollback close failed. Ticket=", ticket,
-                  ", retcode=", trade.ResultRetcode(),
-                  " / ", trade.ResultRetcodeDescription());
+         {
+            Print(
+               "CLOSE FAILED: ",
+               trade.ResultRetcodeDescription()
+            );
+         }
       }
    }
 }
+
+//+------------------------------------------------------------------+
+//| END                                                              |
 //+------------------------------------------------------------------+
