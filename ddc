@@ -13,11 +13,11 @@
 
 CTrade trade;
 
-input double InpLots              = 0.01;
-input double InpCutLossPercent    = 1.0;       // Per-leg loss threshold (% of cycle-start balance)
-input double InpTakeProfitPercent = 2.0;       // Remaining-leg target (% of cycle-start balance)
-input ulong  InpMagicNumber       = 20261211;
-input int    InpDeviationPoints   = 20;
+input double LotSize            = 0.01;
+input double CutLossNominal     = 3.0;
+input double TakeProfitNominal  = 6.0;
+input ulong  MagicNumber        = 20261211;
+input int    SlippagePoints     = 20;
 
 string   gvBalanceKey;
 datetime lastBarTime = 0;
@@ -162,8 +162,8 @@ void ManageOpenCycle()
    if(startBalance <= 0.0)
       return;
 
-   double cutMoney    = startBalance * InpCutLossPercent / 100.0;
-   double targetMoney = startBalance * InpTakeProfitPercent / 100.0;
+   double cutMoney = CutLossNominal;
+   double targetMoney = TakeProfitNominal;
 
    // If both legs are still open, cut any leg that reaches the loss threshold.
    // Once only one leg remains, it is held until the profit target is reached.
