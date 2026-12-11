@@ -1,10 +1,11 @@
 //+------------------------------------------------------------------+
-//|              DUAL DIRECTION CANDLE EA MT5                       |
-//|              BUY + SELL Candle Strategy                          |
+//|             DUAL DIRECTION CANDLE EA MT5                         |
+//|             BUY + SELL STRATEGY                                  |
+//|             NOMINAL CUT LOSS & TAKE PROFIT                       |
 //+------------------------------------------------------------------+
 #property strict
-#property version "1.10"
-#property description "Dual Direction Candle EA - Nominal SL/TP"
+#property version "1.20"
+#property description "Dual Direction Candle EA - Nominal Money Management"
 
 #include <Trade/Trade.mqh>
 
@@ -20,8 +21,8 @@ input int    SlippagePoints    = 20;
 
 //================ GLOBAL VARIABLES ================================
 
-string gvBalanceKey;
 datetime lastBarTime = 0;
+string gvBalanceKey;
 
 //+------------------------------------------------------------------+
 //| INITIALIZATION                                                   |
@@ -34,7 +35,7 @@ int OnInit()
 
    if(mode != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
    {
-      Print("ERROR: EA membutuhkan akun HEDGING.");
+      Print("ERROR: Gunakan akun MT5 HEDGING.");
       return INIT_FAILED;
    }
 
@@ -42,7 +43,7 @@ int OnInit()
       CutLossNominal <= 0 ||
       TakeProfitNominal <= 0)
    {
-      Print("ERROR: Parameter tidak valid.");
+      Print("ERROR: Input tidak valid.");
       return INIT_PARAMETERS_INCORRECT;
    }
 
@@ -56,24 +57,26 @@ int OnInit()
       _Symbol
    );
 
-   if(CountMyPositions() > 0 &&
-      !GlobalVariableCheck(gvBalanceKey))
-   {
-      GlobalVariableSet(
-         gvBalanceKey,
-         AccountInfoDouble(ACCOUNT_BALANCE)
-      );
-   }
-
    lastBarTime = iTime(_Symbol, _Period, 0);
 
+   Print("================================");
    Print("DUAL DIRECTION EA STARTED");
    Print("Symbol: ", _Symbol);
    Print("Lot: ", LotSize);
    Print("Cut Loss: ", CutLossNominal);
    Print("Take Profit: ", TakeProfitNominal);
+   Print("================================");
 
    return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
+//| DEINITIALIZATION                                                 |
+//+------------------------------------------------------------------+
+
+void OnDeinit(const int reason)
+{
+   Print("DUAL DIRECTION EA STOPPED");
 }
 
 //+------------------------------------------------------------------+
@@ -82,23 +85,30 @@ int OnInit()
 
 void OnTick()
 {
+   // Manage existing positions
    ManageOpenCycle();
 
+   // Jangan membuka pasangan baru jika masih ada posisi
    if(CountMyPositions() > 0)
       return;
 
+   // Deteksi candle baru
    datetime currentBar = iTime(_Symbol, _Period, 0);
 
-   if(currentBar == 0 || currentBar == lastBarTime)
+   if(currentBar == 0)
+      return;
+
+   if(currentBar == lastBarTime)
       return;
 
    lastBarTime = currentBar;
 
+   // Open BUY + SELL
    OpenNewPair();
 }
 
 //+------------------------------------------------------------------+
-//| COUNT POSITIONS                                                  |
+//| COUNT EA POSITIONS                                               |
 //+------------------------------------------------------------------+
 
 int CountMyPositions()
@@ -112,8 +122,12 @@ int CountMyPositions()
       if(ticket == 0)
          continue;
 
-      if(PositionGetString(POSITION_SYMBOL) == _Symbol &&
-         (ulong)PositionGetInteger(POSITION_MAGIC) == MagicNumber)
+      string symbol = PositionGetString(POSITION_SYMBOL);
+
+      ulong magic =
+         (ulong)PositionGetInteger(POSITION_MAGIC);
+
+      if(symbol == _Symbol && magic == MagicNumber)
       {
          count++;
       }
@@ -131,13 +145,6 @@ void OpenNewPair()
    if(CountMyPositions() > 0)
       return;
 
-   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
-
-   if(balance <= 0)
-      return;
-
-   GlobalVariableSet(gvBalanceKey, balance);
-
    bool buyOK = trade.Buy(
       LotSize,
       _Symbol,
@@ -149,11 +156,13 @@ void OpenNewPair()
 
    if(!buyOK)
    {
-      Print("BUY FAILED: ", trade.ResultRetcodeDescription());
+      Print("BUY FAILED: ",
+            trade.ResultRetcodeDescription());
 
-      GlobalVariableDel(gvBalanceKey);
       return;
    }
+
+   Print("BUY OPENED");
 
    bool sellOK = trade.Sell(
       LotSize,
@@ -166,17 +175,17 @@ void OpenNewPair()
 
    if(!sellOK)
    {
-      Print("SELL FAILED: ", trade.ResultRetcodeDescription());
+      Print("SELL FAILED: ",
+            trade.ResultRetcodeDescription());
 
+      // Rollback BUY jika SELL gagal
       ClosePositionsByType(POSITION_TYPE_BUY);
-
-      if(CountMyPositions() == 0)
-         GlobalVariableDel(gvBalanceKey);
 
       return;
    }
 
-   Print("NEW CYCLE: BUY + SELL OPENED");
+   Print("SELL OPENED");
+   Print("NEW CYCLE: BUY + SELL");
 }
 
 //+------------------------------------------------------------------+
@@ -188,17 +197,12 @@ void ManageOpenCycle()
    int count = CountMyPositions();
 
    if(count == 0)
-   {
-      if(GlobalVariableCheck(gvBalanceKey))
-         GlobalVariableDel(gvBalanceKey);
-
       return;
-   }
 
-   double cutMoney = CutLossNominal;
-   double targetMoney = TakeProfitNominal;
-
+   //===============================================================
    // CUT LOSS
+   //===============================================================
+
    if(count >= 2)
    {
       for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -208,30 +212,32 @@ void ManageOpenCycle()
          if(ticket == 0)
             continue;
 
-         if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-            (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+            continue;
+
+         if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
             continue;
 
          double floating =
             PositionGetDouble(POSITION_PROFIT) +
             PositionGetDouble(POSITION_SWAP);
 
-         if(floating <= -cutMoney)
+         // Cut loss berdasarkan nominal
+         if(floating <= -CutLossNominal)
          {
             ENUM_POSITION_TYPE type =
                (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
 
-            if(trade.PositionClose(ticket))
+            bool closed = trade.PositionClose(ticket);
+
+            if(closed)
             {
                Print(
-                  "CUT LOSS: ",
+                  "CUT LOSS EXECUTED: ",
                   type == POSITION_TYPE_BUY ? "BUY" : "SELL",
                   " | Floating: ",
                   floating
                );
-
-               // Close only one losing leg per management pass.
-               break;
             }
             else
             {
@@ -240,14 +246,23 @@ void ManageOpenCycle()
                   trade.ResultRetcodeDescription()
                );
             }
+
+            // Hanya proses satu posisi setiap tick
+            break;
          }
       }
    }
 
-   // RECOUNT
+   //===============================================================
+   // RECOUNT POSITIONS
+   //===============================================================
+
    count = CountMyPositions();
 
+   //===============================================================
    // TAKE PROFIT
+   //===============================================================
+
    if(count == 1)
    {
       for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -257,20 +272,26 @@ void ManageOpenCycle()
          if(ticket == 0)
             continue;
 
-         if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-            (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+            continue;
+
+         if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
             continue;
 
          double floating =
             PositionGetDouble(POSITION_PROFIT) +
             PositionGetDouble(POSITION_SWAP);
 
-         if(floating >= targetMoney)
+         // Take profit berdasarkan nominal
+         if(floating >= TakeProfitNominal)
          {
-            if(trade.PositionClose(ticket))
+            bool closed = trade.PositionClose(ticket);
+
+            if(closed)
             {
                Print(
-                  "TAKE PROFIT: ",
+                  "TAKE PROFIT EXECUTED",
+                  " | Floating: ",
                   floating
                );
             }
@@ -287,18 +308,19 @@ void ManageOpenCycle()
       }
    }
 
-   // CYCLE FINISHED
+   //===============================================================
+   // CYCLE STATUS
+   //===============================================================
+
    if(CountMyPositions() == 0)
    {
-      if(GlobalVariableCheck(gvBalanceKey))
-         GlobalVariableDel(gvBalanceKey);
-
-      Print("CYCLE FINISHED - WAITING NEXT CANDLE");
+      Print("CYCLE FINISHED");
+      Print("WAITING FOR NEXT CANDLE");
    }
 }
 
 //+------------------------------------------------------------------+
-//| CLOSE POSITION BY TYPE                                           |
+//| CLOSE POSITIONS BY TYPE                                          |
 //+------------------------------------------------------------------+
 
 void ClosePositionsByType(ENUM_POSITION_TYPE wantedType)
@@ -310,8 +332,10 @@ void ClosePositionsByType(ENUM_POSITION_TYPE wantedType)
       if(ticket == 0)
          continue;
 
-      if(PositionGetString(POSITION_SYMBOL) != _Symbol ||
-         (ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol)
+         continue;
+
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != MagicNumber)
          continue;
 
       ENUM_POSITION_TYPE type =
